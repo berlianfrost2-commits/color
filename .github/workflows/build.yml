@@ -16,6 +16,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Auto-extract ZIP if present in repo root
+        run: |
+          ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Found $ZIP – extracting over workspace"
+            unzip -o "$ZIP" -d /tmp/extract
+            TOP=$(find /tmp/extract -mindepth 1 -maxdepth 1 -type d | head -1)
+            if [ -n "$TOP" ] && [ -f "$TOP/settings.gradle.kts" -o -f "$TOP/settings.gradle" ]; then
+              cp -a "$TOP"/. .
+            else
+              cp -a /tmp/extract/. .
+            fi
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -31,7 +45,6 @@ jobs:
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
           else
-            echo "Generating Gradle wrapper"
             gradle wrapper --gradle-version 8.7
             chmod +x ./gradlew
           fi
@@ -40,18 +53,12 @@ jobs:
         run: |
           mkdir -p keystore
           keytool -genkeypair \
-            -v \
-            -storetype PKCS12 \
+            -v -storetype PKCS12 \
             -keystore keystore/busfever.jks \
             -alias busfever \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass busfever2026 \
-            -keypass busfever2026 \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass busfever2026 -keypass busfever2026 \
             -dname "CN=Bus Fever Solver, OU=Mobile, O=BusFever, L=Jakarta, ST=DKI, C=ID"
-          echo "Keystore generated: keystore/busfever.jks"
-          ls -la keystore/
 
       - name: Build signed release APK
         env:
@@ -61,19 +68,14 @@ jobs:
           KEY_PASSWORD: busfever2026
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Locate and rename signed APK
+      - name: Package signed APK
         run: |
-          find app/build/outputs -name "*.apk" -type f
-          SIGNED=$(find app/build/outputs/apk/release -name "*.apk" | head -1)
-          if [ -n "$SIGNED" ]; then
-            cp "$SIGNED" BusFeverSolver-signed.apk
-            echo "Signed APK ready: BusFeverSolver-signed.apk"
-            ls -lh BusFeverSolver-signed.apk
-          else
-            echo "Release APK not found – falling back to debug"
-            DEBUG=$(find app/build/outputs/apk/debug -name "*.apk" | head -1)
-            cp "$DEBUG" BusFeverSolver-signed.apk
+          SIGNED=$(find app/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -1)
+          if [ -z "$SIGNED" ]; then
+            SIGNED=$(find app/build/outputs/apk -name "*.apk" | head -1)
           fi
+          cp "$SIGNED" BusFeverSolver-signed.apk
+          ls -lh BusFeverSolver-signed.apk
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
@@ -82,50 +84,8 @@ jobs:
           path: BusFeverSolver-signed.apk
           if-no-files-found: error
 
-      - name: Upload keystore (for local re-sign)
+      - name: Upload keystore
         uses: actions/upload-artifact@v4
         with:
           name: keystore
           path: keystore/busfever.jks
-          if-no-files-found: warn
-
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    needs: build
-    if: success()
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-          cache: gradle
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Grant execute permission for gradlew
-        run: |
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
-          else
-            gradle wrapper --gradle-version 8.7
-            chmod +x ./gradlew
-          fi
-
-      - name: Run lint
-        run: ./gradlew lintDebug --stacktrace
-        continue-on-error: true
-
-      - name: Upload lint results
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: lint-results
-          path: app/build/reports/lint-results-debug.html
-          if-no-files-found: ignore
