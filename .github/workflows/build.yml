@@ -20,14 +20,15 @@ jobs:
         run: |
           ZIP=$(ls *.zip 2>/dev/null | head -1 || true)
           if [ -n "$ZIP" ]; then
-            echo "Found $ZIP – extracting over workspace"
+            echo "Found $ZIP – extracting"
             unzip -o "$ZIP" -d /tmp/extract
             TOP=$(find /tmp/extract -mindepth 1 -maxdepth 1 -type d | head -1)
-            if [ -n "$TOP" ] && [ -f "$TOP/settings.gradle.kts" -o -f "$TOP/settings.gradle" ]; then
+            if [ -n "$TOP" ] && { [ -f "$TOP/settings.gradle.kts" ] || [ -f "$TOP/settings.gradle" ]; }; then
               cp -a "$TOP"/. .
             else
               cp -a /tmp/extract/. .
             fi
+            ls settings.gradle.kts app/build.gradle.kts 2>/dev/null || true
           fi
 
       - name: Set up JDK 17
@@ -37,17 +38,31 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      # FIX: do NOT request legacy package "tools" (removed from SDK).
+      # Only install what AGP 8.x needs.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Accept licenses & ensure packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+          ls "$ANDROID_HOME/build-tools" 2>/dev/null || true
 
       - name: Grant execute permission for gradlew
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
           else
+            echo "Generating Gradle wrapper 8.7..."
             gradle wrapper --gradle-version 8.7
             chmod +x ./gradlew
           fi
+          ./gradlew --version
 
       - name: Generate 2048-bit RSA release keystore
         run: |
@@ -59,6 +74,7 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass busfever2026 -keypass busfever2026 \
             -dname "CN=Bus Fever Solver, OU=Mobile, O=BusFever, L=Jakarta, ST=DKI, C=ID"
+          ls -la keystore/
 
       - name: Build signed release APK
         env:
@@ -70,9 +86,15 @@ jobs:
 
       - name: Package signed APK
         run: |
+          echo "=== APK search ==="
+          find app/build/outputs -name "*.apk" -type f || true
           SIGNED=$(find app/build/outputs/apk/release -name "*.apk" 2>/dev/null | head -1)
           if [ -z "$SIGNED" ]; then
-            SIGNED=$(find app/build/outputs/apk -name "*.apk" | head -1)
+            SIGNED=$(find app/build/outputs/apk -name "*.apk" 2>/dev/null | head -1)
+          fi
+          if [ -z "$SIGNED" ]; then
+            echo "ERROR: No APK found"
+            exit 1
           fi
           cp "$SIGNED" BusFeverSolver-signed.apk
           ls -lh BusFeverSolver-signed.apk
@@ -89,3 +111,4 @@ jobs:
         with:
           name: keystore
           path: keystore/busfever.jks
+          if-no-files-found: warn
