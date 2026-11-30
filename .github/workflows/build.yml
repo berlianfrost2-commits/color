@@ -7,15 +7,49 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Extract project from ZIP
+        id: proj
+        run: |
+          ZIP=$(find . -maxdepth 2 -name "*.zip" -not -path "./.git/*" | head -n 1)
+          if [ -n "$ZIP" ]; then
+            echo "Extracting $ZIP"
+            mkdir -p "$RUNNER_TEMP/src"
+            unzip -q -o "$ZIP" -d "$RUNNER_TEMP/src"
+            SEARCH="$RUNNER_TEMP/src"
+          else
+            echo "No zip found, searching repository"
+            SEARCH="."
+          fi
+          F=$(find "$SEARCH" -name settings.gradle.kts -not -path "*/.git/*" | head -n 1)
+          if [ -z "$F" ]; then
+            echo "settings.gradle.kts not found" >&2
+            exit 1
+          fi
+          D=$(dirname "$F")
+          echo "Gradle project dir: $D"
+          echo "dir=$D" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: "8.9"
-      - run: gradle assembleRelease --no-daemon
+
+      - name: Build debug APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK exists
+        run: |
+          ls -la "${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/"
+          test -n "$(ls ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk)"
+
       - uses: actions/upload-artifact@v4
         with:
           name: BusFeverSolver-APK
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
